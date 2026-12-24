@@ -20,6 +20,7 @@ export async function requireUser() {
   return {
     db,
     userId: claims.sub,
+    sessionId: typeof claims.session_id === "string" ? claims.session_id : undefined,
     email: (claims.email as string | undefined) ?? "",
     // Only drives a reminder banner, so it's fine that users can edit their metadata.
     passwordChanged: metadata?.password_changed === true,

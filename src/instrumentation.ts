@@ -5,12 +5,7 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  const [{ rateLimitSalt }, { ipPolicy }] = await Promise.all([import("./lib/rate-limit-salt"), import("./lib/client-ip")]);
+  const [{ rateLimitSalt }, { checkedPolicy }] = await Promise.all([import("./lib/rate-limit-salt"), import("./lib/client-ip")]);
   rateLimitSalt();
-  const policy = ipPolicy();
-  if (process.env.NODE_ENV === "production" && policy.kind === "hops" && policy.hops === 0) {
-    console.warn(
-      "[rate-limit] No trusted proxy is configured, so all visitors share one per-IP limit. Set TRUSTED_IP_HEADER or TRUSTED_PROXY_HOPS.",
-    );
-  }
+  checkedPolicy();
 }

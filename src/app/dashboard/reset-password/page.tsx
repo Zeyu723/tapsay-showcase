@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { NewPasswordForm } from "@/components/dashboard/reset-forms";
+import { verifyRecovery } from "@/lib/dashboard/recovery";
 import { requireUser } from "@/lib/dashboard/access";
 import { RESET_COOKIE, RESET_MINUTES } from "@/lib/dashboard/reset";
 
 export default async function ResetPasswordPage() {
-  const { email } = await requireUser();
-  const allowed = (await cookies()).get(RESET_COOKIE)?.value === "1";
+  const { email, userId, sessionId } = await requireUser();
+  const allowed = verifyRecovery((await cookies()).get(RESET_COOKIE)?.value, { userId, sessionId });
   return (
     <div className="mx-auto max-w-md">
       <h1 className="text-2xl font-bold">设置新密码</h1>

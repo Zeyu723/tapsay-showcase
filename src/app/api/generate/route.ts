@@ -1,6 +1,6 @@
 import { DuplicateRequestError, generateDraft } from "@/lib/ai/generate";
 import { generateRequestSchema, type ApiError } from "@/lib/ai/schema";
-import { clientIp } from "@/lib/client-ip";
+import { limitAddress } from "@/lib/client-ip";
 import { resolveTagFresh } from "@/lib/merchants";
 import { hashForLimit, takeToken } from "@/lib/rate-limit";
 import { claimGenerationRequest, recordEvent, reserveAiGeneration } from "@/lib/record-event";
@@ -22,6 +22,9 @@ export async function POST(request: Request) {
   if (!parsed.success) return error(400, "invalid_input", "Invalid request");
   const req = parsed.data;
 
+  const address = limitAddress(request.headers);
+  if (!address) return error(503, "unavailable", "Service unavailable", req.requestId);
+
   // Ownership comes from the tag token, never from anything else the client sends.
   const tag = await resolveTagFresh(req.tagToken);
   if (!tag.ok) {
@@ -33,7 +36,7 @@ export async function POST(request: Request) {
 
   // Per-IP limit is loose on purpose: at a venue or meetup many phones share one
   // public IP. The per-merchant cap is what bounds AI spend.
-  const ipKey = hashForLimit(clientIp(request.headers));
+  const ipKey = hashForLimit(address);
   if (!(await takeToken(`gen:${ipKey}`, 60, 600)) || !(await takeToken(`gen-m:${merchant.id}`, 300, 3600))) {
     return error(429, "rate_limited", "Too many requests", req.requestId);
   }

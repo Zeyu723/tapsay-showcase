@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as generate } from "@/app/api/generate/route";
 import { register } from "@/instrumentation";
-import { hashForLimit } from "@/lib/rate-limit";
+import { limitAddress } from "@/lib/client-ip";
+import { hashForLimit, takeToken } from "@/lib/rate-limit";
 import { rateLimitSalt } from "@/lib/rate-limit-salt";
 
 const SALT_A = "a".repeat(32);
@@ -10,6 +11,7 @@ const SALT_B = "b".repeat(32);
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("RATE_LIMIT_SALT", () => {
@@ -43,10 +45,11 @@ describe("RATE_LIMIT_SALT", () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("RATE_LIMIT_SALT", "");
     await expect(register()).rejects.toThrow("RATE_LIMIT_SALT is required");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubEnv("RATE_LIMIT_SALT", SALT_A);
+    await expect(register()).rejects.toThrow("TRUSTED_IP_HEADER");
+    vi.stubEnv("LOCAL_DEMO", "1");
     await expect(register()).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledOnce(); // no trusted proxy configured
+    expect(limitAddress(new Headers({ "x-forwarded-for": "203.0.113.1" }))).toBe("local-demo");
   });
 });
 
@@ -84,10 +87,32 @@ describe("POST /api/generate per-IP limit", () => {
       }),
     );
 
+  it("rejects missing production policy and missing trusted addresses separately", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("TRUSTED_PROXY_HOPS", "");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await post("203.0.113.1")).status).toBe(503);
+    vi.stubEnv("VERCEL", "1");
+    expect((await post("203.0.113.1")).status).toBe(503);
+    expect(log.mock.calls[0][0]).toContain("configuration");
+    expect(log.mock.calls[1][0]).toContain("address");
+  });
+
   it("cannot be escaped by forging X-Forwarded-For", async () => {
     for (let i = 0; i < 60; i++) expect((await post(`198.51.100.${i}, 203.0.113.7`)).status).toBe(200);
     expect((await post("198.51.100.250, 203.0.113.7")).status).toBe(429);
     // A different real client still has its own allowance.
     expect((await post("198.51.100.250, 203.0.113.8")).status).toBe(200);
   });
+});
+
+it("sweeps expired short windows without resetting a live long window", async () => {
+  vi.useFakeTimers();
+  await takeToken("long", 1, 3600);
+  for (let i = 0; i < 5001; i++) await takeToken("short-" + i, 1, 60);
+  vi.advanceTimersByTime(61000);
+  await takeToken("sweep", 1, 60);
+  expect(await takeToken("long", 1, 3600)).toBe(false);
+  vi.advanceTimersByTime(3600000);
+  expect(await takeToken("long", 1, 3600)).toBe(true);
 });

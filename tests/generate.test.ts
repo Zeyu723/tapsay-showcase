@@ -26,6 +26,23 @@ afterEach(() => {
 });
 
 describe("generateDraft", () => {
+  it("keeps prior drafts out of later requests and owner hashtags out of instructions", async () => {
+    vi.stubEnv("AI_API_KEY", "test-key");
+    const calls: { content: string }[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      calls.push(JSON.parse(String(init.body)).messages);
+      const content = calls.length === 1 ? "牛肉面 prior-private-line" : "牛肉面";
+      return Response.json({ choices: [{ message: { content } }] });
+    });
+    const shop = { ...ctx, merchant: { ...merchant, hashtags: { zh: "owner-input", en: "" } } };
+    await generateDraft({ ...baseReq, note: "private-note", requestId: rid() }, shop);
+    await generateDraft({ ...baseReq, requestId: rid() }, shop);
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[1])).not.toMatch(/prior-private-line|private-note/);
+    expect(calls[1][0].content).not.toContain("owner-input");
+    expect(calls[1][1].content).toContain("owner-input");
+  });
+
   it("uses a labelled template when no key is configured", async () => {
     vi.stubEnv("AI_API_KEY", "");
     const r = await generateDraft({ ...baseReq, requestId: rid() }, ctx);

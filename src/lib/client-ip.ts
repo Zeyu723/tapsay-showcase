@@ -20,9 +20,8 @@ import { isIP } from "node:net";
  * 3. Running on Vercel (VERCEL=1)   Same as 1 with x-vercel-forwarded-for.
  * 4. Otherwise no header is trusted.
  *
- * If the policy yields no valid IP the result is UNKNOWN_IP, one bucket shared by
- * all such requests. That is deliberately the strict direction: a wrong setting
- * limits too much, never too little.
+ * Production requires a trusted ingress unless explicitly running a local demo.
+ * Only the demo may share a bucket. Proxy counts require a fixed, isolated chain.
  */
 export const UNKNOWN_IP = "unknown";
 
@@ -54,7 +53,32 @@ function parseIp(raw: string | null | undefined): string {
   return isIP(value) ? value : UNKNOWN_IP;
 }
 
-export function clientIp(headers: Pick<Headers, "get">, policy: IpPolicy = ipPolicy()): string {
+export function checkedPolicy(): IpPolicy {
+  const policy = ipPolicy();
+  if (policy.kind === "hops" && !policy.hops && process.env.NODE_ENV !== "development" &&
+      process.env.NODE_ENV !== "test" && process.env.LOCAL_DEMO !== "1") {
+    throw new Error("Configure TRUSTED_IP_HEADER or TRUSTED_PROXY_HOPS for production");
+  }
+  return policy;
+}
+
+/** Null means reject before spending quota, writing events or calling Auth. */
+export function limitAddress(headers: Pick<Headers, "get">): string | null {
+  let policy: IpPolicy;
+  try {
+    policy = checkedPolicy();
+  } catch {
+    console.error("[rate-limit] invalid trusted ingress configuration");
+    return null;
+  }
+  if (policy.kind === "hops" && policy.hops === 0) return "local-demo";
+  const ip = clientIp(headers, policy);
+  if (ip !== UNKNOWN_IP) return ip;
+  console.error("[rate-limit] missing or invalid trusted client address");
+  return null;
+}
+
+export function clientIp(headers: Pick<Headers, "get">, policy: IpPolicy): string {
   // A comma-separated value in a single-value header is not an IP, so it's rejected.
   if (policy.kind === "header") return parseIp(headers.get(policy.name));
   if (policy.hops === 0) return UNKNOWN_IP;

@@ -4,15 +4,15 @@ import { adminDb } from "./db/admin";
 import { rateLimitSalt } from "./rate-limit-salt";
 
 /** In-process fallback for demos without a database, and if the database call fails. */
-const windows = new Map<string, { start: number; count: number }>();
+const windows = new Map<string, { expiresAt: number; count: number }>();
 
 function takeLocal(key: string, limit: number, windowMs: number): boolean {
   const now = Date.now();
   const w = windows.get(key);
-  if (!w || now - w.start >= windowMs) {
-    windows.set(key, { start: now, count: 1 });
+  if (!w || now >= w.expiresAt) {
+    windows.set(key, { expiresAt: now + windowMs, count: 1 });
     if (windows.size > 5000) {
-      for (const [k, v] of windows) if (now - v.start >= windowMs) windows.delete(k);
+      for (const [k, v] of windows) if (now >= v.expiresAt) windows.delete(k);
     }
     return true;
   }

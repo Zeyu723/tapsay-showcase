@@ -5,14 +5,15 @@ import { updateTag } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { clientIp } from "@/lib/client-ip";
+import { limitAddress } from "@/lib/client-ip";
 import { adminDb } from "@/lib/db/admin";
 import { sessionDb } from "@/lib/db/session";
 import { requireMerchant, requireUser } from "@/lib/dashboard/access";
-import { RESET_COOKIE, RESET_PATH } from "@/lib/dashboard/reset";
+import { consumeRecovery, recoveryConfigured, verifyRecovery } from "@/lib/dashboard/recovery";
+import { RESET_COOKIE } from "@/lib/dashboard/reset";
 import { merchantCacheTag, tokenCacheTag } from "@/lib/merchants";
 import { BUSINESS_TYPES } from "@/lib/merchants/business";
-import { optionsSchema, photosSchema } from "@/lib/merchants/schema";
+import { optionsSchema, ownedPhotos } from "@/lib/merchants/schema";
 import { hashForLimit, takeToken } from "@/lib/rate-limit";
 
 export type ActionState = { ok?: boolean; error?: string; message?: string };
@@ -25,7 +26,9 @@ export async function signIn(_: ActionState, form: FormData): Promise<ActionStat
   const email = String(form.get("email") ?? "").trim();
   const password = String(form.get("password") ?? "");
   if (!email || !password) return { error: "请输入邮箱和密码" };
-  const ip = hashForLimit(clientIp(await headers()));
+  const address = limitAddress(await headers());
+  if (!address) return { error: "服务暂不可用，请稍后再试" };
+  const ip = hashForLimit(address);
   if (!(await takeToken(`login-ip:${ip}`, 20, 900)) || !(await takeToken(`login-email:${hashForLimit(email)}`, 8, 900))) {
     return { error: "尝试次数太多，请 15 分钟后再试" };
   }
@@ -64,18 +67,16 @@ export async function requestPasswordReset(_: ActionState, form: FormData): Prom
   const email = String(form.get("email") ?? "").trim().toLowerCase();
   if (!z.email().safeParse(email).success) return { error: "请输入正确的邮箱" };
   const h = await headers();
-  const ip = hashForLimit(clientIp(h));
+  const address = limitAddress(h);
+  if (!address) return { error: "服务暂不可用，请稍后再试" };
+  const ip = hashForLimit(address);
   if (!(await takeToken(`reset-ip:${ip}`, 5, 3600)) || !(await takeToken(`reset-email:${hashForLimit(email)}`, 3, 3600))) {
     return { error: "申请太频繁，请一小时后再试" };
   }
   const db = await sessionDb();
   if (!db) return { error: "后台还没有连接数据库" };
-  const host = h.get("host") ?? "";
-  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
-  // Supabase only accepts this if it is in the project's Redirect URLs list.
-  const { error } = await db.auth.resetPasswordForEmail(email, {
-    redirectTo: `${proto}://${host}/auth/confirm?next=${encodeURIComponent(RESET_PATH)}`,
-  });
+  if (!recoveryConfigured()) return { error: "密码重置服务尚未配置" };
+  const { error } = await db.auth.resetPasswordForEmail(email);
   if (error) console.warn("[reset] request failed", { status: error.status });
   // Supabase limits how many emails the project can send; say so instead of promising an email.
   if (error?.status === 429) return { error: "邮件发送太频繁，请过一会儿再试" };
@@ -84,16 +85,19 @@ export async function requestPasswordReset(_: ActionState, form: FormData): Prom
 
 /** Choose a new password after opening a reset link (no old password needed). */
 export async function setNewPassword(_: ActionState, form: FormData): Promise<ActionState> {
-  const { db, userId } = await requireUser();
+  const { db, userId, sessionId } = await requireUser();
   const store = await cookies();
-  if (store.get(RESET_COOKIE)?.value !== "1") return { error: "重设链接已过期，请重新申请" };
+  const token = store.get(RESET_COOKIE)?.value;
+  if (!verifyRecovery(token, { userId, sessionId })) return { error: "重设链接已过期，请重新申请" };
   const next = String(form.get("next") ?? "");
   if (next.length < 10) return { error: "新密码至少 10 位" };
   if (next !== String(form.get("confirm") ?? "")) return { error: "两次输入的新密码不一致" };
   if (!(await takeToken(`password:${userId}`, 8, 900))) return { error: "尝试次数太多，请 15 分钟后再试" };
-  const { error } = await db.auth.updateUser({ password: next, data: { password_changed: true } });
-  if (error) return { error: "修改失败，请换一个更复杂的密码再试" };
+  const redeemed = await consumeRecovery(token, { userId, sessionId });
   store.delete(RESET_COOKIE);
+  if (!redeemed) return { error: "重设链接不可用，请重新申请" };
+  const { error } = await db.auth.updateUser({ password: next, data: { password_changed: true } });
+  if (error) return { error: "修改失败，请重新申请重设链接" };
   redirect("/dashboard");
 }
 
@@ -156,15 +160,19 @@ export async function saveMenu(slug: string, _: ActionState, form: FormData): Pr
 
 // ------------------------------------------------------------------ photos
 
-async function writePhotos(slug: string, change: (photos: z.infer<typeof photosSchema>) => z.infer<typeof photosSchema>) {
-  const { db, row } = await requireMerchant(slug, [...EDITORS]);
-  const current = photosSchema.safeParse(row.photos);
-  const before = current.success ? current.data : [];
-  const after = change([...before]);
-  const { error } = await db.from("merchants").update({ photos: after }).eq("id", row.id);
-  if (error) throw new Error("save failed");
+type PhotoContext = Awaited<ReturnType<typeof requireMerchant>>;
+
+async function writePhotos({ db, row }: PhotoContext, photos: unknown) {
+  const after = ownedPhotos(row.id, photos);
+  const { error, data } = await db
+    .from("merchants")
+    .update({ photos: after })
+    .eq("id", row.id)
+    .eq("photos", JSON.stringify(row.photos))
+    .select("id")
+    .single();
+  if (error || !data) throw new Error("Photo update failed");
   updateTag(merchantCacheTag(row.id));
-  return { before, after };
 }
 
 const MAX_UPLOAD = 2.5 * 1024 * 1024;
@@ -178,7 +186,8 @@ function sniffImage(b: Uint8Array): "jpg" | "png" | "webp" | null {
 }
 
 export async function uploadPhoto(slug: string, _: ActionState, form: FormData): Promise<ActionState> {
-  const { row } = await requireMerchant(slug, [...EDITORS]);
+  const context = await requireMerchant(slug, [...EDITORS]);
+  const { row } = context;
   const file = form.get("file");
   if (!(file instanceof File) || file.size === 0) return { error: "请选择一张照片" };
   if (file.size > MAX_UPLOAD) return { error: "照片太大了（最大 2.5 MB）" };
@@ -186,8 +195,8 @@ export async function uploadPhoto(slug: string, _: ActionState, form: FormData):
   const ext = sniffImage(bytes);
   if (!ext) return { error: "只支持 JPG、PNG、WebP 图片" };
 
-  const current = photosSchema.safeParse(row.photos);
-  if ((current.success ? current.data.length : 0) >= 12) return { error: "最多 12 张照片，请先删掉几张" };
+  const current = ownedPhotos(row.id, row.photos);
+  if (current.length >= 12) return { error: "最多 12 张照片，请先删掉几张" };
 
   const admin = adminDb();
   if (!admin) return { error: "后台还没有连接数据库" };
@@ -200,28 +209,37 @@ export async function uploadPhoto(slug: string, _: ActionState, form: FormData):
   const altZh = String(form.get("alt_zh") ?? "").trim().slice(0, 80) || "店铺照片";
   const altEn = String(form.get("alt_en") ?? "").trim().slice(0, 80) || "Shop photo";
   try {
-    await writePhotos(slug, (p) => [...p, { src, path, alt: { zh: altZh, en: altEn } }]);
+    await writePhotos(context, [...current, { src, path, alt: { zh: altZh, en: altEn } }]);
   } catch {
-    await admin.storage.from("merchant-photos").remove([path]);
+    const { error } = await admin.storage.from("merchant-photos").remove([path]);
+    if (error) console.error("[photos] upload cleanup failed");
     return { error: "保存失败，请重试" };
   }
   return { ok: true, message: "照片已上传" };
 }
 
 export async function movePhoto(slug: string, index: number, delta: -1 | 1) {
-  await writePhotos(slug, (p) => {
-    const j = index + delta;
-    if (index < 0 || j < 0 || index >= p.length || j >= p.length) return p;
-    [p[index], p[j]] = [p[j], p[index]];
-    return p;
-  });
+  const context = await requireMerchant(slug, [...EDITORS]);
+  const photos = ownedPhotos(context.row.id, context.row.photos);
+  const j = index + delta;
+  if (!Number.isInteger(index) || (delta !== 1 && delta !== -1)) throw new Error("Invalid photo move");
+  if (!photos[index] || !photos[j]) return;
+  [photos[index], photos[j]] = [photos[j], photos[index]];
+  await writePhotos(context, photos);
 }
 
 export async function removePhoto(slug: string, index: number) {
-  const { before } = await writePhotos(slug, (p) => p.filter((_, i) => i !== index));
-  const removed = before[index];
-  // Only delete files we uploaded ourselves (never the bundled demo images).
-  if (removed?.path) await adminDb()?.storage.from("merchant-photos").remove([removed.path]);
+  const context = await requireMerchant(slug, [...EDITORS]);
+  const photos = ownedPhotos(context.row.id, context.row.photos);
+  if (!Number.isInteger(index) || !photos[index]) throw new Error("Invalid photo index");
+  const [removed] = photos.splice(index, 1);
+  await writePhotos(context, photos);
+  if (removed.path) {
+    const admin = adminDb();
+    if (!admin) throw new Error("Storage unavailable");
+    const { error } = await admin.storage.from("merchant-photos").remove([removed.path]);
+    if (error) throw new Error("Photo unlinked but storage deletion failed");
+  }
 }
 
 // ------------------------------------------------------------------ tags

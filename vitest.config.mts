@@ -18,6 +18,8 @@ export default defineConfig({
       TRUSTED_IP_HEADER: "",
       TRUSTED_PROXY_HOPS: "",
       VERCEL: "",
+      LOCAL_DEMO: "",
+      RESET_SIGNING_KEY: "",
       NEXT_PUBLIC_SUPABASE_URL: "",
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "",
       SUPABASE_SECRET_KEY: "",

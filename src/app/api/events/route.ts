@@ -1,4 +1,4 @@
-import { clientIp } from "@/lib/client-ip";
+import { limitAddress } from "@/lib/client-ip";
 import { browserEventSchema } from "@/lib/events";
 import { getMerchantBySlug, resolveTagFresh } from "@/lib/merchants";
 import { hashForLimit, takeToken } from "@/lib/rate-limit";
@@ -23,7 +23,10 @@ export async function POST(request: Request) {
   if (!parsed.success) return ok();
   const e = parsed.data;
 
-  if (!(await takeToken(`ev:${hashForLimit(clientIp(request.headers))}`, 120, 600))) return ok();
+  const address = limitAddress(request.headers);
+  if (!address) return ok();
+
+  if (!(await takeToken(`ev:${hashForLimit(address)}`, 120, 600))) return ok();
 
   if (e.tagToken) {
     const r = await resolveTagFresh(e.tagToken);

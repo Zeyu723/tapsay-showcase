@@ -17,11 +17,21 @@ export const optionsSchema = z.array(optionSchema).max(30);
 export const photoSchema = z.object({
   src: z.string().max(500).refine((s) => s.startsWith("/") || s.startsWith("https://"), "must be https or a site path"),
   /** Storage object path when the photo was uploaded through the dashboard. */
-  path: z.string().max(300).nullish(),
+  path: z.string().regex(/^[0-9a-f-]{36}\/[A-Za-z0-9_-]{16}\.(jpg|png|webp)$/).nullish(),
   alt: localized(80),
 });
 
 export const photosSchema = z.array(photoSchema).max(12);
+
+/** Storage keys are generated from a database UUID and 12 random bytes. */
+export function ownedPhotos(merchantId: string, value: unknown) {
+  z.uuid().parse(merchantId);
+  const photos = photosSchema.parse(value);
+  if (photos.some(({ path }) => path && !path.startsWith(merchantId + "/"))) {
+    throw new Error("Photo does not belong to this merchant");
+  }
+  return photos;
+}
 
 export type MerchantRow = {
   id: string;

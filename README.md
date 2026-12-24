@@ -1,12 +1,12 @@
 # TapSay — Engineering Showcase
 
-> **Note:** The production commercial repositories (overseas & mainland China) are private. This showcase repository exposes a sanitized core architecture focusing on Next.js 16, PostgreSQL RLS, security hardening, and CI/CD.
+> This portfolio focuses on Next.js 16, PostgreSQL row-level security, application security and CI.
 
-**Live demo:** https://tapsay.zeyu.app (runs the private production version, so its content and look differ from this repository)
+Live commercial site: https://tapsay.zeyu.app runs from a separate private repository. This sanitized showcase uses fictional shops and simplified prompts.
 
 TapSay helps customers of physical shops share a real visit. A customer taps an NFC tag or scans a QR code, ticks what they had, and gets a short draft post to edit and publish themselves. Shop owners manage their page, options, photos, tags and statistics in a dashboard.
 
-Every shop in this repository is fictional, and the AI prompts are short generic versions. The tuned production prompts stay in the private repository.
+The tuned production prompts stay in the private repository.
 
 ## Architecture
 
@@ -61,16 +61,16 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/SECURITY.md]
 **Multi-tenant isolation in the database.** Dashboard queries run as the signed-in user, so row-level security decides what they can see. Column grants stop an owner from changing their own quota, slug or tag tokens. [`rls_isolation.sql`](supabase/tests/rls_isolation.sql) checks 11 cross-tenant and privilege cases, then rolls back.
 → [`supabase/migrations/`](supabase/migrations), [`src/lib/dashboard/access.ts`](src/lib/dashboard/access.ts)
 
-**Concurrency handled by single SQL statements.** Monthly AI quota, rate limits and duplicate-request claims are each one `INSERT … ON CONFLICT`, so parallel serverless instances cannot overshoot a limit through read-then-write races. Inside one instance, repeated requests with the same request ID share one result.
+**Concurrency with a healthy database.** Monthly AI quota, rate limits and duplicate-request claims are each one `INSERT … ON CONFLICT`, so parallel serverless instances cannot overshoot a limit through read-then-write races. Inside one instance, repeated requests with the same request ID share one result. If a guard query fails, generation claims and quota checks fail open, and rate limits fall back to per-instance counters. Password recovery always requires a successful database claim.
 → [`0001_init.sql`](supabase/migrations/0001_init.sql), [`0002_limits_cleanup.sql`](supabase/migrations/0002_limits_cleanup.sql), [`src/lib/ai/generate.ts`](src/lib/ai/generate.ts)
 
-**Consistent state after an edit.** Public pages are cached and tagged per shop and per token, and dashboard saves expire those tags. Endpoints that spend money or write data skip the cache, so pausing a tag takes effect on the next request. A check constraint guarantees that an archived tag is always paused.
+**Consistent state after an edit.** Public pages are cached and tagged per shop and per token, and dashboard saves expire those tags. Both API routes resolve tag tokens without caching, so pausing a tag takes effect on the next token request. Slug-based events use a cached shop lookup. A check constraint guarantees that an archived tag is always paused.
 → [`src/lib/merchants/index.ts`](src/lib/merchants/index.ts), [`0004_tag_archive.sql`](supabase/migrations/0004_tag_archive.sql)
 
-**Hardened rate limiting.** The client IP comes from an explicit trust policy (a platform header, or a number of proxy hops counted from the right), so a forged `X-Forwarded-For` does not buy a new allowance. IPs and emails are stored only as HMACs keyed by a dedicated `RATE_LIMIT_SALT`, and production fails at startup without it.
+**Rate limiting behind a trusted ingress.** A platform must overwrite the configured IP header, or a fixed chain of isolated proxies must append client addresses. Multi-user production requires a trusted ingress policy. Rate-limit counters store IPs and emails only as HMACs keyed by a dedicated `RATE_LIMIT_SALT`. Production fails at startup without that key.
 → [`src/lib/client-ip.ts`](src/lib/client-ip.ts), [`src/lib/rate-limit-salt.ts`](src/lib/rate-limit-salt.ts), [`src/instrumentation.ts`](src/instrumentation.ts)
 
-**AI output treated as untrusted.** Customer text goes in a delimited data block, never in the system prompt. Each draft is checked for invented details, prohibited claims and missing items, retried at most once, and replaced by a deterministic template if the model fails or breaks a hard rule.
+**AI output treated as untrusted.** Customer text goes in a delimited data block, never in the system prompt. Each draft is checked for invented details, prohibited claims and missing items, retried at most once, and replaced by a local template if the model fails or breaks a hard rule.
 → [`src/lib/ai/`](src/lib/ai)
 
 **CI quality gate without secrets.** Every push to `main` and every pull request runs typecheck, lint, tests and a production build on fictional demo data.
@@ -87,11 +87,11 @@ pnpm dev
 
 Open http://localhost:3000 and pick a demo shop. Drafts come from templates until an AI provider is configured. The dashboard needs a Supabase project; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#running-with-a-database). Its interface is in Chinese. The customer pages are in English and Chinese.
 
-To run the production build locally, set a salt first:
+For a single-user local preview only, use a random salt and bind to loopback. Never enable LOCAL_DEMO on a shared deployment.
 
 ```bash
 pnpm build
-RATE_LIMIT_SALT=$(openssl rand -hex 32) pnpm start
+LOCAL_DEMO=1 RATE_LIMIT_SALT=$(openssl rand -hex 32) pnpm start -H 127.0.0.1
 ```
 
 All settings are described in [`.env.example`](.env.example).

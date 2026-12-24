@@ -24,7 +24,7 @@
 | Client | Acts as | Used for |
 | --- | --- | --- |
 | `sessionDb()` | The signed-in user, under RLS | Every dashboard read, and every dashboard write to a table |
-| `adminDb()` | The server, bypassing RLS | Resolving public tokens, events, quota and limits, and photo storage after a role check |
+| `adminDb()` | The server, bypassing RLS | Resolving public tokens, events, quota and limits, atomic password recovery claims, and photo storage after a role check |
 
 ## Data model
 
@@ -35,6 +35,7 @@
 | `tags` | Permanent tokens | Members read; owners and editors create, pause, archive and delete |
 | `events` | Usage events, kept for 90 days | Members read |
 | `usage_counters` | AI drafts per shop per month | Members read |
+| `used_password_resets` | Redeemed grant IDs and timestamps, cleaned daily after 24 hours | None |
 | `rate_limits`, `generation_requests` | Short-lived guards, kept for one day | None |
 
 Options and photos are JSON columns validated with Zod on write and again on read. A malformed value becomes an empty list instead of breaking the page.
@@ -65,17 +66,17 @@ If a limit, quota or claim query itself fails, the app logs it and carries on: r
 
 ## Caching
 
-The app uses Next.js Cache Components. Token and shop lookups are cached with `use cache` and tagged `tag:<token>` and `merchant:<id>`. Server Actions call `updateTag` after a save, so the next visit sees the change. `/api/generate` and `/api/events` use an uncached lookup.
+The app uses Next.js Cache Components. Token and shop lookups are cached with `use cache` and tagged `tag:<token>` and `merchant:<id>`. Server Actions call `updateTag` after a save, so the next visit sees the change. Token lookups in `/api/generate` and `/api/events` bypass the cache. The slug branch of `/api/events` uses the cached shop lookup.
 
 ## AI prompts
 
-`src/lib/ai/prompt.ts` holds the shared rules and `src/lib/ai/prompts/` one small file per type of shop. These are generic demo prompts and short sample word lists. The tuned production prompts are kept in the private commercial repository. The surrounding pipeline is the part meant for review.
+`src/lib/ai/prompt.ts` holds the shared rules and `src/lib/ai/prompts/` one small file per type of shop. These are generic demo prompts and short sample word lists. The tuned production prompts are kept in the private commercial repository. A request UUID selects a preset opening style. Other customer drafts are never used as prompt examples.
 
 ## Running with a database
 
 1. Create a Supabase project, or start a local stack with the Supabase CLI.
 2. Run the files in `supabase/migrations/` in order, then `supabase/seed.sql`.
-3. Fill in the three Supabase settings and `RATE_LIMIT_SALT` in `.env.local`.
+3. Fill in the three Supabase settings and `RATE_LIMIT_SALT` in `.env.local`. For password resets, also configure a separate `RESET_SIGNING_KEY` and the [recovery email template](SECURITY.md#accounts).
 4. Create a user in Supabase Auth, then link it to a shop:
 
    ```sql

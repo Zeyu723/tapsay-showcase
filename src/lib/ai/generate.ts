@@ -1,6 +1,6 @@
 import "server-only";
 import type { Merchant } from "../merchants/types";
-import { buildMessages, cleanDraft, correctionMessage, firstLine } from "./prompt";
+import { buildMessages, cleanDraft, correctionMessage } from "./prompt";
 import { AiError, complete, readAiConfig } from "./provider";
 import type { GenerateRequest, GenerateResponse } from "./schema";
 import { findBannedPhrases, findInventedClaims, findMissingDishes, findProhibitedClaims } from "./style";
@@ -9,25 +9,13 @@ import { templateDraft } from "./template";
 /*
  * State kept in this server process's memory:
  * - idempotency results by requestId, so a double tap gets the same draft
- * - recent openings per merchant (anti-repetition)
  * Serverless instances don't share memory, so this is only the fast path. The
  * guarantee across instances is claimRequest, an atomic insert in Postgres.
  */
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 const inflight = new Map<string, { at: number; result: Promise<GenerateResponse> }>();
-const recentByMerchant = new Map<string, string[]>();
-const RECENT_KEEP = 6;
-
 function sweep(now: number) {
   for (const [k, v] of inflight) if (now - v.at > IDEMPOTENCY_TTL_MS) inflight.delete(k);
-}
-
-function rememberOpening(merchantId: string, text: string) {
-  const line = firstLine(text);
-  if (!line) return;
-  const list = recentByMerchant.get(merchantId) ?? [];
-  list.unshift(line);
-  recentByMerchant.set(merchantId, list.slice(0, RECENT_KEEP));
 }
 
 /** Another server instance already handled this requestId (retry or double tap). */
@@ -79,7 +67,7 @@ async function run(req: GenerateRequest, ctx: Resolved): Promise<GenerateRespons
   try {
     const { messages } = buildMessages({
       ...base,
-      recentOpenings: recentByMerchant.get(merchant.id) ?? [],
+      requestId: req.requestId,
     });
     const opts = { temperature: 1, maxTokens: 500 };
     let result = await complete(config, messages, opts);
@@ -127,7 +115,6 @@ async function run(req: GenerateRequest, ctx: Resolved): Promise<GenerateRespons
       // Logged for prompt tuning; the draft is still usable and editable.
       console.info("[ai] draft contains banned phrases", { requestId: req.requestId, banned });
     }
-    rememberOpening(merchant.id, draft);
     console.info("[ai] generated", {
       requestId: req.requestId,
       merchant: merchant.id,
